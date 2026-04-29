@@ -11,6 +11,10 @@ load_dotenv()
 BASE_URL = "https://api.proxyapi.ru/openai/v1"
 OUTPUT_DIR = Path(__file__).resolve().parent
 ALLOWED_SECONDS = (4, 8, 12)
+DEFAULT_TIMEOUT_SEC = 90
+DOWNLOAD_TIMEOUT_SEC = 180
+MAX_RETRIES = 4
+RETRY_DELAY_SEC = 5
 
 
 def _get_api_key() -> str:
@@ -27,34 +31,59 @@ def _headers(api_key: str) -> dict:
     }
 
 
+def _request_with_retry(
+    method: str,
+    url: str,
+    *,
+    headers: dict,
+    json: dict | None = None,
+    timeout: int = DEFAULT_TIMEOUT_SEC,
+) -> requests.Response:
+    last_exc: Exception | None = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            response = requests.request(method, url, headers=headers, json=json, timeout=timeout)
+            # Retries only for transient HTTP errors.
+            if response.status_code in (408, 429, 500, 502, 503, 504):
+                raise requests.HTTPError(f"Transient HTTP {response.status_code}", response=response)
+            response.raise_for_status()
+            return response
+        except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as exc:
+            last_exc = exc
+            if attempt == MAX_RETRIES:
+                break
+            time.sleep(RETRY_DELAY_SEC)
+    raise RuntimeError(f"Proxy API request failed after {MAX_RETRIES} attempts: {last_exc}")
+
+
 def _create_video(api_key: str, prompt: str, seconds: int, model: str) -> str:
-    response = requests.post(
+    response = _request_with_retry(
+        "POST",
         f"{BASE_URL}/videos",
         headers=_headers(api_key),
         json={"model": model, "prompt": prompt, "seconds": str(seconds)},
-        timeout=60,
+        timeout=DEFAULT_TIMEOUT_SEC,
     )
-    response.raise_for_status()
     return response.json()["id"]
 
 
 def _retrieve_video(api_key: str, video_id: str) -> dict:
-    response = requests.get(
+    response = _request_with_retry(
+        "GET",
         f"{BASE_URL}/videos/{video_id}",
         headers=_headers(api_key),
-        timeout=60,
+        timeout=DEFAULT_TIMEOUT_SEC,
     )
-    response.raise_for_status()
     return response.json()
 
 
 def _download_video(api_key: str, video_id: str, output_path: Path) -> None:
-    response = requests.get(
+    response = _request_with_retry(
+        "GET",
         f"{BASE_URL}/videos/{video_id}/content",
         headers={"Authorization": f"Bearer {api_key}"},
-        timeout=120,
+        timeout=DOWNLOAD_TIMEOUT_SEC,
     )
-    response.raise_for_status()
     output_path.write_bytes(response.content)
 
 
