@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Callable
 
 from dotenv import load_dotenv
-from openai import OpenAI
+import requests
 
 load_dotenv()
 
@@ -13,16 +13,49 @@ OUTPUT_DIR = Path(__file__).resolve().parent
 ALLOWED_SECONDS = (4, 8, 12)
 
 
-def _get_client() -> OpenAI:
+def _get_api_key() -> str:
     api_key = os.getenv("PROXY_API_KEY")
     if not api_key:
         raise RuntimeError("PROXY_API_KEY is not set in .env")
-    return OpenAI(api_key=api_key, base_url=BASE_URL)
+    return api_key
 
 
-def _download_video(client: OpenAI, video_id: str, output_path: Path) -> None:
-    content = client.videos.download_content(video_id)
-    output_path.write_bytes(content.read())
+def _headers(api_key: str) -> dict:
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+
+
+def _create_video(api_key: str, prompt: str, seconds: int, model: str) -> str:
+    response = requests.post(
+        f"{BASE_URL}/videos",
+        headers=_headers(api_key),
+        json={"model": model, "prompt": prompt, "seconds": str(seconds)},
+        timeout=60,
+    )
+    response.raise_for_status()
+    return response.json()["id"]
+
+
+def _retrieve_video(api_key: str, video_id: str) -> dict:
+    response = requests.get(
+        f"{BASE_URL}/videos/{video_id}",
+        headers=_headers(api_key),
+        timeout=60,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def _download_video(api_key: str, video_id: str, output_path: Path) -> None:
+    response = requests.get(
+        f"{BASE_URL}/videos/{video_id}/content",
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=120,
+    )
+    response.raise_for_status()
+    output_path.write_bytes(response.content)
 
 
 def generate_video_with_progress(
@@ -42,21 +75,20 @@ def generate_video_with_progress(
     if seconds not in ALLOWED_SECONDS:
         raise ValueError(f"seconds must be one of {ALLOWED_SECONDS}")
 
-    client = _get_client()
-    video = client.videos.create(model=model, prompt=prompt, seconds=str(seconds))
-    video_id = video.id
+    api_key = _get_api_key()
+    video_id = _create_video(api_key, prompt, seconds, model)
 
     while True:
-        info = client.videos.retrieve(video_id)
-        status = info.status
-        progress = int(getattr(info, "progress", 0))
+        info = _retrieve_video(api_key, video_id)
+        status = info.get("status", "queued")
+        progress = int(info.get("progress", 0))
 
         if on_progress:
             on_progress(status, progress)
 
         if status in ("complete", "completed"):
             output_path = OUTPUT_DIR / f"generated_{video_id}.mp4"
-            _download_video(client, video_id, output_path)
+            _download_video(api_key, video_id, output_path)
             return {
                 "video_id": video_id,
                 "status": "completed",

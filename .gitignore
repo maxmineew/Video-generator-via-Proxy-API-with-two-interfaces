@@ -1,0 +1,15 @@
+.env
+.env.*
+
+__pycache__/
+*.py[cod]
+*.pyo
+
+venv/
+.venv/
+
+.idea/
+.vscode/
+
+generated_*.mp4
+video_*.mp4
